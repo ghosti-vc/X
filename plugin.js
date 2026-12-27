@@ -12,6 +12,10 @@ async function get(url) {
   return r.text();
 }
 
+async function getSoft(url) {
+  try { return await get(url); } catch (e) { return ""; }
+}
+
 function initials(html) {
   const key = "window.initials=";
   const i = html.indexOf(key);
@@ -148,7 +152,7 @@ function parseThumbsRaw(html) {
       title: unesc(alt ? alt[1] : mid[1]),
       kind: "movie",
       poster: img ? unesc(img[1]) : undefined,
-      runtimeMinutes: dur ? Math.max(1, Math.round(secs(dur[1]) / 60)) : undefined
+      runtimeMinutes: dur ? Math.max(1, Math.round(secs(dur[1]) / 60)) : undefined,
     });
   }
   return items;
@@ -157,7 +161,7 @@ function parseThumbsRaw(html) {
 function parseSeries(html, only) {
   const out = [];
   const seen = {};
-  const re = /href="\/((?:pornstars|creators|channels)\/[a-z0-9-]+)"/g;
+  const re = /href="(?:https?:\/\/[^"\/]+)?\/((?:pornstars|creators|channels)\/[a-z0-9-]+)"/g;
   let m;
   while ((m = re.exec(html))) {
     const path = m[1];
@@ -180,16 +184,123 @@ function parseSeries(html, only) {
 function parseCats(html) {
   const out = [];
   const seen = {};
-  const re = /<a[^>]+href="\/categories\/([a-z0-9-]+)"[^>]*>([\s\S]{0,300}?)<\/a>/g;
-  let m;
-  while ((m = re.exec(html))) {
-    const slug = m[1];
-    if (seen[slug]) continue;
-    seen[slug] = 1;
-    const txt = m[2].replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
-    out.push({ id: slug, ref: "L|categories/" + slug, title: txt || slug, kind: "movie" });
-  }
+  try {
+    const j = initials(html);
+    const walk = (o, depth) => {
+      if (!o || depth > 6) return;
+      if (Array.isArray(o)) {
+        for (const x of o) walk(x, depth + 1);
+        return;
+      }
+      if (typeof o !== "object") return;
+      const u = o.url || o.link;
+      if (typeof u === "string" && u.indexOf("/categories/") > 0 && o.name) {
+        const slug = u.split("/categories/")[1].split(/[/?#]/)[0];
+        if (slug && !seen[slug]) {
+          seen[slug] = 1;
+          out.push({
+            id: slug,
+            ref: "L|categories/" + slug,
+            title: unesc(String(o.name)),
+            kind: "movie",
+            poster: o.thumb || undefined
+          });
+        }
+      }
+      for (const k of Object.keys(o)) walk(o[k], depth + 1);
+    };
+    const lp = j.layoutPage || {};
+    walk(lp.searchResults, 0);
+    walk(lp.popular, 0);
+    walk(lp.body, 0);
+  } catch (e) {}
+  return out.slice(0, 200);
+}
+
+function parseLandings(html) {
+  const out = [];
+  const seen = {};
+  try {
+    const j = initials(html);
+    const lp = j.layoutPage || {};
+    const lists = [
+      (lp.videoListProps || {}).videoThumbProps,
+      (lp.searchResult || {}).videoThumbProps,
+      (lp.trendingVideoListProps || {}).videoThumbProps,
+      (lp.newestVideoListProps || {}).videoThumbProps,
+      (j.searchResult || {}).videoThumbProps
+    ];
+    for (const list of lists) {
+      if (!Array.isArray(list)) continue;
+      for (const v of list) {
+        const l = v && v.landing;
+        if (!l || !l.link) continue;
+        const path = String(l.link).replace(/^https?:\/\/[^/]+/, "").replace(/^\//, "");
+        if (!path || seen[path]) continue;
+        seen[path] = 1;
+        out.push({
+          id: path.replace(/\//g, "-"),
+          ref: "S|" + path,
+          title: unesc(l.name || path.split("/")[1]),
+          kind: "series",
+          poster: l.logo || undefined
+        });
+      }
+    }
+  } catch (e) {}
   return out;
+}
+
+function parseThumbs(html) {
+  const out = [];
+  try {
+    const j = initials(html);
+    const lp = j.layoutPage || {};
+    const lists = [
+      (lp.videoListProps || {}).videoThumbProps,
+      (lp.searchResult || {}).videoThumbProps,
+      (j.searchResult || {}).videoThumbProps,
+      lp.firstMomentProps ? [lp.firstMomentProps] : null,
+      (lp.trendingVideoListProps || {}).videoThumbProps,
+      lp.momentProps ? [lp.momentProps] : null
+    ];
+    for (const list of lists) {
+      if (!Array.isArray(list)) continue;
+      for (const v of list) {
+        if (!v || !v.pageURL) continue;
+        let path = String(v.pageURL);
+        const k2 = path.indexOf("/", 8);
+        if (k2 > 0) path = path.slice(k2 + 1);
+        out.push({
+          id: String(v.id),
+          ref: (path.indexOf("shorts/") === 0 ? "M|" : "V|") + path,
+          title: unesc(v.title || String(v.id)),
+          kind: "movie",
+          poster: v.imageURL || v.thumbURL || v.posterUrl || undefined,
+          runtimeMinutes: v.duration ? Math.max(1, Math.round(v.duration / 60)) : undefined,
+        });
+      }
+    }
+  } catch (e) {}
+  if (out.length) return out;
+  return parseThumbsRaw(html);
+}
+
+function parseMoments(html) {
+  try {
+    const m = (initials(html).layoutPage || {}).firstMomentProps;
+    if (!m || !m.pageURL) return [];
+    return [{
+      id: String(m.id),
+      ref: "M|" + m.pageURL.split("/").slice(3).join("/"),
+      title: m.title || String(m.id),
+      kind: "movie",
+      poster: m.posterUrl || undefined,
+      runtimeMinutes: m.duration ? Math.max(1, Math.round(m.duration / 60)) : undefined,
+    }];
+  } catch (e) {
+    return [];
+  }
 }
 
 const store = {};
@@ -209,6 +320,89 @@ function rewrite(text, base) {
     }
     return absolute(base, l.trim());
   }).join("\n");
+}
+
+function pickBest(master) {
+  const lines = master.split("\n");
+  let best = null;
+  let area = -1;
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].indexOf("#EXT-X-STREAM-INF") !== 0) continue;
+    const res = /RESOLUTION=(\d+)x(\d+)/.exec(lines[i]);
+    const a = res ? Number(res[1]) * Number(res[2]) : 0;
+    const uri = lines[i + 1] ? lines[i + 1].trim() : "";
+    if (uri && a >= area) {
+      area = a;
+      best = uri;
+    }
+  }
+  return best;
+}
+
+const SORTS = {
+  nuevos: "newest", newest: "newest",
+  mejor: "best", mejores: "best", best: "best",
+  largos: "longest", longest: "longest",
+  cortos: "shortest", shortest: "shortest",
+  vistos: "most-viewed",
+  rating: "rating", valorados: "rating",
+  aleatorio: "random", random: "random",
+  favoritos: "favorites"
+};
+
+function encodeQuery(text, sep) {
+  return text.split(/\s+/).map(encodeURIComponent).join(sep);
+}
+
+function searchUrl(text, page, sort, sep) {
+  const q = encodeQuery(text, sep || "+");
+  const suf = page > 1 ? "+" + page : "";
+  const qs = sort ? "?sort=" + sort : "";
+  return BASE + "/search/" + q + suf + qs;
+}
+
+async function fetchSearchPage(text, page, sort) {
+  const tries = [];
+  if (sort) tries.push(searchUrl(text, page, sort));
+  tries.push(searchUrl(text, page, ""));
+  tries.push(BASE + "/search/" + encodeQuery(text, "+") + "/" + page);
+  for (const u of tries) {
+    const html = await getSoft(u);
+    if (html && html.indexOf("window.initials") >= 0) return html;
+  }
+  return "";
+}
+
+function parseSearch(html) {
+  const out = [];
+  const seen = {};
+  const push = (it) => {
+    if (!it || !it.id || seen[it.id]) return;
+    seen[it.id] = 1;
+    out.push(it);
+  };
+  for (const s of parseSeries(html, "pornstars").slice(0, 6)) push(s);
+  for (const it of parseThumbs(html)) push(it);
+  for (const it of parseThumbsRaw(html)) push(it);
+  return out;
+}
+
+async function search(q, cursor) {
+  const raw = q && q.q !== undefined ? q.q : q;
+  const text = String(raw || "").replace(/\s+/g, " ").trim();
+  if (!text) return [];
+  const page = Number((q && q.cursor) || cursor || 1) || 1;
+  const sort = SORTS[String((q && q.sort) || "").toLowerCase()] || "";
+
+  let html = await fetchSearchPage(text, page, sort);
+  if (!html && text.indexOf(" ") > 0) {
+    html = await fetchSearchPage(text.replace(/ /g, "-"), page, sort);
+  }
+  if (!html) return { items: [], next: undefined };
+
+  const items = parseSearch(html);
+  const next = items.length && page < 500 ? String(page + 1) : undefined;
+  return { items, next };
 }
 
 async function resolve(ref) {
@@ -251,35 +445,28 @@ async function read(handle, offset, length) {
   return b64(bytes.subarray(offset, end));
 }
 
-function parseMoments(html) {
-  try {
-    const m = (initials(html).layoutPage || {}).firstMomentProps;
-    if (!m || !m.pageURL) return [];
-    return [{
-      id: String(m.id),
-      ref: "M|" + m.pageURL.split("/").slice(3).join("/"),
-      title: m.title || String(m.id),
-      kind: "movie",
-      poster: m.posterUrl || undefined,
-      runtimeMinutes: m.duration ? Math.max(1, Math.round(m.duration / 60)) : undefined
-    }];
-  } catch (e) {
-    return [];
-  }
-}
-
 async function home() {
-  const urls = ["/newest", "/shorts", "/categories", "/pornstars", "/channels"];
+  const urls = ["/newest", "/best", "/most-viewed", "/shorts", "/categories", "/pornstars"];
   const pages = await Promise.all(urls.map((u) => get(BASE + u).catch(() => "")));
   const rows = [];
   const add = (id, title, items, ref) => {
-    if (items.length) rows.push({ id, title, items: items.slice(0, 40), ref, genre: "otros" });
+    if (items.length) rows.push({ id, title, items: items.slice(0, 60), ref, genre: "otros" });
   };
   add("nuevos", "Nuevos", parseThumbs(pages[0]), "L|newest|1");
-  add("cortos", "Cortos", parseMoments(pages[1]), "L|shorts|1");
-  add("cats", "Categorias", parseCats(pages[2]).slice(0, 24), "L|categories|1");
-  add("estrellas", "Estrellas", parseSeries(pages[3], "pornstars"), "L|pornstars|1");
-  add("canales", "Canales", parseSeries(pages[4], "channels"), "L|channels|1");
+  add("mejor", "Mejor valorados", parseThumbs(pages[1]), "L|best|1");
+  add("vistos", "Mas vistos", parseThumbs(pages[2]), "L|most-viewed|1");
+  add("cortos", "Cortos", parseMoments(pages[3]), "L|shorts|1");
+  add("cats", "Categorias", parseCats(pages[4]).slice(0, 24), "L|categories|1");
+  const seen = {};
+  const stars = [];
+  for (const src of [pages[0], pages[1], pages[2]]) {
+    for (const x of parseLandings(src)) {
+      if (seen[x.id]) continue;
+      seen[x.id] = 1;
+      stars.push(x);
+    }
+  }
+  add("estrellas", "Estrellas", stars, "L|pornstars|1");
   return rows;
 }
 
@@ -326,47 +513,4 @@ async function episodes(ref) {
   return { episodes: out };
 }
 
-async function search(q) {
-  const text = String((q && q.q) || "").trim();
-  if (!text) return [];
-  const page = Number((q && q.cursor) || 1) || 1;
-  const html = await get(BASE + "/search/" + encodeURIComponent(text) + "/" + page);
-  const items = parseThumbs(html);
-  return { items, next: items.length ? String(page + 1) : undefined };
-}
-
 export { home, browse, episodes, search, resolve, read };
-
-function parseThumbs(html) {
-  const out = [];
-  try {
-    const j = initials(html);
-    const lp = j.layoutPage || {};
-    const lists = [
-      (lp.videoListProps || {}).videoThumbProps,
-      (lp.searchResult || {}).videoThumbProps,
-      (j.searchResult || {}).videoThumbProps,
-      lp.firstMomentProps ? [lp.firstMomentProps] : null,
-      lp.momentProps ? [lp.momentProps] : null
-    ];
-    for (const list of lists) {
-      if (!Array.isArray(list)) continue;
-      for (const v of list) {
-        if (!v || !v.pageURL) continue;
-        let path = String(v.pageURL);
-        const k2 = path.indexOf("/", 8);
-        if (k2 > 0) path = path.slice(k2 + 1);
-        out.push({
-          id: String(v.id),
-          ref: (path.indexOf("shorts/") === 0 ? "M|" : "V|") + path,
-          title: unesc(v.title || String(v.id)),
-          kind: "movie",
-          poster: v.imageURL || v.thumbURL || v.posterUrl || undefined,
-          runtimeMinutes: v.duration ? Math.max(1, Math.round(v.duration / 60)) : undefined
-        });
-      }
-    }
-  } catch (e) {}
-  if (out.length) return out;
-  return parseThumbsRaw(html);
-}
