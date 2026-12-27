@@ -1,18 +1,30 @@
 {
   "id": "xhamster",
   "name": "xHamster",
-  "version": "2.3.2",
+  "version": "3.3.0",
   "apiVersion": 13,
   "entry": "plugin.js",
-  "description": "Catálogo completo de xHamster: nuevos, populares, cortos, estrellas, canales y búsqueda.",
+  "description": "Catálogo de xHamster y búsqueda completa en todo el sitio, con orden por nuevos, mejor, largos, cortos, vistos, rating y aleatorio.",
   "author": "Venice",
   "homepage": "https://es.xhamster.com",
   "hosts": [
     "es.xhamster.com",
+    "xhamster.com",
+    "*.xhamster.com",
     "xhcdn.com",
-    "*.xhcdn.com"
+    "*.xhcdn.com",
+    "video-am-h.xhcdn.com",
+    "video-nss.xhcdn.com",
+    "ic-vt-nss.xhcdn.com",
+    "thumb-nss.xhcdn.com"
   ],
-  "streamHosts": "any",
+  "streamHosts": [
+    "es.xhamster.com",
+    "xhcdn.com",
+    "*.xhcdn.com",
+    "video-am-h.xhcdn.com",
+    "video-nss.xhcdn.com"
+  ],
   "fetchHosts": "any",
   "capabilities": [
     "search",
