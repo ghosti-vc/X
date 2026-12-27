@@ -2,7 +2,6 @@ const BASE = "https://es.xhamster.com";
 const REF = BASE + "/";
 const UA = "Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
 const HLS = "application/vnd.apple.mpegurl";
-const HOSTS = ["video-am-h.xhcdn.com", "video-nss.xhcdn.com"];
 
 async function get(url) {
   const r = await kino.fetch(url, { headers: {
@@ -15,21 +14,6 @@ async function get(url) {
 
 async function getSoft(url) {
   try { return await get(url); } catch (e) { return ""; }
-}
-
-async function fetchText(url) {
-  try {
-    const r = await kino.fetch(url, { headers: {
-      "User-Agent": UA,
-      "Accept-Language": "es-ES,es;q=0.9",
-      "Referer": REF,
-      "Origin": REF,
-      "Accept": "*/*" } });
-    if (!r.ok) return { ok: false, status: r.status, text: "" };
-    return { ok: true, status: r.status, text: await r.text() };
-  } catch (e) {
-    return { ok: false, status: 0, text: "" };
-  }
 }
 
 function initials(html) {
@@ -323,10 +307,8 @@ const store = {};
 let seq = 0;
 
 function absolute(base, uri) {
-  const host = base.split("/")[2];
-  if (uri.slice(0, 2) === "//") return "https://" + host + uri.slice(2).replace(/^[^/]+/, "");
-  if (/^https?:\/\//i.test(uri)) return uri.replace(/^https?:\/\/[^/]+/, "https://" + host);
-  if (uri.charAt(0) === "/") return "https://" + host + uri;
+  if (/^https:\/\//i.test(uri)) return uri;
+  if (uri.charAt(0) === "/") return "https://" + base.split("/")[2] + uri;
   return base + uri;
 }
 
@@ -355,15 +337,6 @@ function pickBest(master) {
     }
   }
   return best;
-}
-
-function expiry(url) {
-  const m = /[?&](?:expire|expires|exp|e)=(\d{9,13})/.exec(url);
-  if (!m) return 3000;
-  let v = Number(m[1]);
-  if (v < 1e12) v *= 1000;
-  const left = Math.floor((v - Date.now()) / 1000);
-  return Math.max(300, Math.min(3000, left));
 }
 
 const SORTS = {
@@ -432,103 +405,37 @@ async function search(q, cursor) {
   return { items, next };
 }
 
-function tokens(j) {
-  const out = [];
-  const add = (u) => {
-    if (typeof u === "string" && u && out.indexOf(u) < 0) out.push(u);
-  };
+async function resolve(ref) {
+  const path = String(ref).split("|")[1];
+  if (!path) throw kino.error("not_found", "Referencia invalida");
+  const j = initials(await get(BASE + "/" + path));
   const src = (j.xplayerSettings || {}).sources || {};
   const hls = src.hls || {};
-  for (const k of ["h264", "h265", "av1"]) {
-    const v = hls[k];
-    if (Array.isArray(v)) for (const x of v) add(x && x.url);
-    else if (v) add(v.url);
+  let token = "";
+  if (hls.h264 && hls.h264.url) token = hls.h264.url;
+  else if (src.standard && src.standard.h264 && src.standard.h264[0]) {
+    token = src.standard.h264[0].url;
   }
-  const st = src.standard || {};
-  for (const k of Object.keys(st)) {
-    const v = st[k];
-    if (Array.isArray(v)) for (const x of v) add(x && x.url);
-    else if (v && v.url) add(v.url);
-  }
-  for (const k of Object.keys(src)) {
-    const v = src[k];
-    if (v && typeof v === "object" && v.url) add(v.url);
-  }
-  return out;
-}
-
-async function sourcesFor(path) {
-  const j = initials(await get(BASE + "/" + path));
-  const list = tokens(j);
-  if (!list.length) {
+  if (!token) {
     throw kino.error("not_found", "Sin fuentes", { userMessage: "Este video no tiene fuente reproducible." });
   }
-  return list;
-}
-
-function decodeAll(list) {
-  const out = [];
-  for (const t of list.slice(0, 3)) {
-    try {
-      const u = t.indexOf("http") === 0 ? t : decipher(t);
-      if (u && out.indexOf(u) < 0) out.push(u);
-    } catch (e) {}
-  }
-  return out;
-}
-
-async function probe(url) {
-  const host = url.split("/")[2] || HOSTS[0];
-  const order = [host].concat(HOSTS.filter((h) => h !== host));
-  for (const h of order) {
-    const cand = url.replace(/^https?:\/\/[^/]+/, "https://" + h);
-    const r = await fetchText(cand);
-    if (r.ok) return { url: cand, text: r.text };
-  }
-  return null;
-}
-
-function serve(url, text) {
-  const base = url.slice(0, url.lastIndexOf("/") + 1);
-  const final = rewrite(text || "", base);
+  const master = token.indexOf("http") === 0 ? token : decipher(token);
+  const text = await get(master);
+  const base = master.slice(0, master.lastIndexOf("/") + 1);
+  const final = rewrite(text, base);
   const bytes = new Uint8Array(final.length);
   for (let i = 0; i < final.length; i++) bytes[i] = final.charCodeAt(i) & 255;
   const handle = "h" + (seq++).toString(36) + bytes.length.toString(36);
   store[handle] = bytes;
   return {
-    url: url,
+    url: master,
     origin: "plugin",
     handle: handle,
     size: bytes.length,
     mime: HLS,
-    headers: { Referer: REF, "User-Agent": UA },
-    expiresInSeconds: expiry(url)
+    headers: { Referer: REF },
+    expiresInSeconds: 3000
   };
-}
-
-async function resolve(ref) {
-  const path = String(ref).split("|")[1];
-  if (!path) throw kino.error("not_found", "Referencia invalida");
-
-  let urls = decodeAll(await sourcesFor(path));
-  if (!urls.length) {
-    throw kino.error("not_found", "Sin fuentes", { userMessage: "Este video no tiene fuente reproducible." });
-  }
-
-  let hit = null;
-  for (const u of urls) {
-    hit = await probe(u);
-    if (hit) break;
-  }
-  if (!hit) {
-    urls = decodeAll(await sourcesFor(path));
-    for (const u of urls) {
-      hit = await probe(u);
-      if (hit) break;
-    }
-  }
-  if (hit) return serve(hit.url, hit.text);
-  return serve(urls[0], "");
 }
 
 async function read(handle, offset, length) {
