@@ -148,8 +148,7 @@ function parseThumbsRaw(html) {
       title: unesc(alt ? alt[1] : mid[1]),
       kind: "movie",
       poster: img ? unesc(img[1]) : undefined,
-      runtimeMinutes: dur ? Math.max(1, Math.round(secs(dur[1]) / 60)) : undefined,
-      adult: true
+      runtimeMinutes: dur ? Math.max(1, Math.round(secs(dur[1]) / 60)) : undefined
     });
   }
   return items;
@@ -172,8 +171,7 @@ function parseSeries(html, only) {
       ref: "S|" + path,
       title: path.split("/")[1].replace(/-/g, " "),
       kind: "series",
-      poster: logo ? logo[1] : undefined,
-      adult: true
+      poster: logo ? logo[1] : undefined
     });
   }
   return out;
@@ -189,7 +187,7 @@ function parseCats(html) {
     if (seen[slug]) continue;
     seen[slug] = 1;
     const txt = m[2].replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
-    out.push({ id: slug, ref: "L|categories/" + slug, title: txt || slug, kind: "movie", adult: true });
+    out.push({ id: slug, ref: "L|categories/" + slug, title: txt || slug, kind: "movie" });
   }
   return out;
 }
@@ -213,23 +211,6 @@ function rewrite(text, base) {
   }).join("\n");
 }
 
-function pickBest(master) {
-  const lines = master.split("\n");
-  let best = null;
-  let area = -1;
-  for (let i = 0; i < lines.length; i++) {
-    if (lines[i].indexOf("#EXT-X-STREAM-INF") !== 0) continue;
-    const res = /RESOLUTION=(\d+)x(\d+)/.exec(lines[i]);
-    const a = res ? Number(res[1]) * Number(res[2]) : 0;
-    const uri = lines[i + 1] ? lines[i + 1].trim() : "";
-    if (uri && a >= area) {
-      area = a;
-      best = uri;
-    }
-  }
-  return best;
-}
-
 async function resolve(ref) {
   const path = String(ref).split("|")[1];
   if (!path) throw kino.error("not_found", "Referencia invalida");
@@ -247,14 +228,13 @@ async function resolve(ref) {
   const master = token.indexOf("http") === 0 ? token : decipher(token);
   const text = await get(master);
   const base = master.slice(0, master.lastIndexOf("/") + 1);
-  const best = pickBest(text);
-  const final = best ? rewrite(await get(absolute(base, best)), base) : rewrite(text, base);
+  const final = rewrite(text, base);
   const bytes = new Uint8Array(final.length);
   for (let i = 0; i < final.length; i++) bytes[i] = final.charCodeAt(i) & 255;
   const handle = "h" + (seq++).toString(36) + bytes.length.toString(36);
   store[handle] = bytes;
   return {
-    url: BASE + "/",
+    url: master,
     origin: "plugin",
     handle: handle,
     size: bytes.length,
@@ -281,8 +261,7 @@ function parseMoments(html) {
       title: m.title || String(m.id),
       kind: "movie",
       poster: m.posterUrl || undefined,
-      runtimeMinutes: m.duration ? Math.max(1, Math.round(m.duration / 60)) : undefined,
-      adult: true
+      runtimeMinutes: m.duration ? Math.max(1, Math.round(m.duration / 60)) : undefined
     }];
   } catch (e) {
     return [];
@@ -383,8 +362,7 @@ function parseThumbs(html) {
           title: unesc(v.title || String(v.id)),
           kind: "movie",
           poster: v.imageURL || v.thumbURL || v.posterUrl || undefined,
-          runtimeMinutes: v.duration ? Math.max(1, Math.round(v.duration / 60)) : undefined,
-          adult: true
+          runtimeMinutes: v.duration ? Math.max(1, Math.round(v.duration / 60)) : undefined
         });
       }
     }
