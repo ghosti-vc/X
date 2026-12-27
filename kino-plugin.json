@@ -1,7 +1,7 @@
 {
   "id": "xhamster",
   "name": "xHamster",
-  "version": "2.2.1",
+  "version": "2.2.2",
   "apiVersion": 13,
   "entry": "plugin.js",
   "description": "Catálogo completo de xHamster: nuevos, populares, cortos, estrellas, canales y búsqueda.",
