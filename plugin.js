@@ -1,35 +1,22 @@
 const BASE = "https://es.xhamster.com";
 const REF = BASE + "/";
 const UA = "Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
+const HDR = {
+  "User-Agent": UA,
+  "Accept-Language": "es-ES,es;q=0.9",
+  "Referer": REF,
+  "Origin": REF
+};
 const HLS = "application/vnd.apple.mpegurl";
-const HOSTS = ["video-am-h.xhcdn.com", "video-nss.xhcdn.com"];
 
 async function get(url) {
-  const r = await kino.fetch(url, { headers: {
-    "User-Agent": UA,
-    "Accept-Language": "es-ES,es;q=0.9",
-    "Referer": REF } });
+  const r = await kino.fetch(url, { headers: HDR });
   if (!r.ok) throw kino.error("unavailable", "xHamster respondio " + r.status);
   return r.text();
 }
 
 async function getSoft(url) {
   try { return await get(url); } catch (e) { return ""; }
-}
-
-async function fetchText(url) {
-  try {
-    const r = await kino.fetch(url, { headers: {
-      "User-Agent": UA,
-      "Accept-Language": "es-ES,es;q=0.9",
-      "Referer": REF,
-      "Origin": REF,
-      "Accept": "*/*" } });
-    if (!r.ok) return { ok: false, status: r.status, text: "" };
-    return { ok: true, status: r.status, text: await r.text() };
-  } catch (e) {
-    return { ok: false, status: 0, text: "" };
-  }
 }
 
 function initials(html) {
@@ -67,6 +54,22 @@ function b64(bytes) {
     out += c === undefined ? "=" : B64[c & 63];
   }
   return out;
+}
+
+function textB64(t) {
+  const u = new Uint8Array(t.length);
+  for (let i = 0; i < t.length; i++) u[i] = t.charCodeAt(i) & 255;
+  return b64(u);
+}
+
+async function asB64(r) {
+  if (typeof r.base64 === "function") return await r.base64();
+  if (typeof r.bytes === "function") {
+    const u = await r.bytes();
+    return u instanceof Uint8Array ? b64(u) : String(u);
+  }
+  if (typeof r.arrayBuffer === "function") return b64(new Uint8Array(await r.arrayBuffer()));
+  return textB64(await r.text());
 }
 
 const TBL = "mK5kEwoGMevnTQcqLdYz-jt394J6xy_10hSIPAROBW8lCUrZiHVDp2gNufsbX7aF";
@@ -319,7 +322,7 @@ function parseMoments(html) {
   }
 }
 
-const store = {};
+const files = {};
 let seq = 0;
 
 function absolute(base, uri) {
@@ -338,23 +341,6 @@ function rewrite(text, base) {
     }
     return absolute(base, l.trim());
   }).join("\n");
-}
-
-function pickBest(master) {
-  const lines = master.split("\n");
-  let best = null;
-  let area = -1;
-  for (let i = 0; i < lines.length; i++) {
-    if (lines[i].indexOf("#EXT-X-STREAM-INF") !== 0) continue;
-    const res = /RESOLUTION=(\d+)x(\d+)/.exec(lines[i]);
-    const a = res ? Number(res[1]) * Number(res[2]) : 0;
-    const uri = lines[i + 1] ? lines[i + 1].trim() : "";
-    if (uri && a >= area) {
-      area = a;
-      best = uri;
-    }
-  }
-  return best;
 }
 
 function expiry(url) {
@@ -432,110 +418,122 @@ async function search(q, cursor) {
   return { items, next };
 }
 
-function tokens(j) {
+function progressive(src) {
   const out = [];
   const add = (u) => {
     if (typeof u === "string" && u && out.indexOf(u) < 0) out.push(u);
   };
-  const src = (j.xplayerSettings || {}).sources || {};
-  const hls = src.hls || {};
-  for (const k of ["h264", "h265", "av1"]) {
-    const v = hls[k];
-    if (Array.isArray(v)) for (const x of v) add(x && x.url);
-    else if (v) add(v.url);
-  }
   const st = src.standard || {};
+  for (const k of ["h264", "h265"]) {
+    const v = st[k];
+    if (Array.isArray(v)) for (const x of v) add(x && x.url);
+    else if (v && v.url) add(v.url);
+  }
   for (const k of Object.keys(st)) {
     const v = st[k];
     if (Array.isArray(v)) for (const x of v) add(x && x.url);
     else if (v && v.url) add(v.url);
   }
-  for (const k of Object.keys(src)) {
-    const v = src[k];
-    if (v && typeof v === "object" && v.url) add(v.url);
-  }
   return out;
 }
 
-async function sourcesFor(path) {
-  const j = initials(await get(BASE + "/" + path));
-  const list = tokens(j);
-  if (!list.length) {
-    throw kino.error("not_found", "Sin fuentes", { userMessage: "Este video no tiene fuente reproducible." });
-  }
-  return list;
-}
-
-function decodeAll(list) {
+function streaming(src) {
   const out = [];
-  for (const t of list.slice(0, 3)) {
-    try {
-      const u = t.indexOf("http") === 0 ? t : decipher(t);
-      if (u && out.indexOf(u) < 0) out.push(u);
-    } catch (e) {}
+  const add = (u) => {
+    if (typeof u === "string" && u && out.indexOf(u) < 0) out.push(u);
+  };
+  const hls = src.hls || {};
+  for (const k of ["h264", "h265", "av1"]) {
+    const v = hls[k];
+    if (Array.isArray(v)) for (const x of v) add(x && x.url);
+    else if (v && v.url) add(v.url);
   }
   return out;
 }
 
-async function probe(url) {
-  const host = url.split("/")[2] || HOSTS[0];
-  const order = [host].concat(HOSTS.filter((h) => h !== host));
-  for (const h of order) {
-    const cand = url.replace(/^https?:\/\/[^/]+/, "https://" + h);
-    const r = await fetchText(cand);
-    if (r.ok) return { url: cand, text: r.text };
+async function sizeOf(url) {
+  try {
+    const r = await kino.fetch(url, { headers: Object.assign({ Range: "bytes=0-0" }, HDR) });
+    if (r.status !== 206) return 0;
+    const h = r.headers;
+    const get = (n) => (h && typeof h.get === "function" ? h.get(n) : h && h[n]);
+    const m = /\/(\d+)\s*$/.exec(String(get("content-range") || ""));
+    if (m) return Number(m[1]);
+    return 0;
+  } catch (e) {
+    return 0;
   }
-  return null;
-}
-
-function serve(url, text) {
-  const base = url.slice(0, url.lastIndexOf("/") + 1);
-  const final = rewrite(text || "", base);
-  const bytes = new Uint8Array(final.length);
-  for (let i = 0; i < final.length; i++) bytes[i] = final.charCodeAt(i) & 255;
-  const handle = "h" + (seq++).toString(36) + bytes.length.toString(36);
-  store[handle] = bytes;
-  return {
-    url: url,
-    origin: "plugin",
-    handle: handle,
-    size: bytes.length,
-    mime: HLS,
-    headers: { Referer: REF, "User-Agent": UA },
-    expiresInSeconds: expiry(url)
-  };
 }
 
 async function resolve(ref) {
   const path = String(ref).split("|")[1];
   if (!path) throw kino.error("not_found", "Referencia invalida");
 
-  let urls = decodeAll(await sourcesFor(path));
-  if (!urls.length) {
-    throw kino.error("not_found", "Sin fuentes", { userMessage: "Este video no tiene fuente reproducible." });
+  const j = initials(await get(BASE + "/" + path));
+  const src = (j.xplayerSettings || {}).sources || {};
+
+  for (const t of progressive(src).slice(0, 3)) {
+    let url;
+    try {
+      url = t.indexOf("http") === 0 ? t : decipher(t);
+    } catch (e) {
+      continue;
+    }
+    const size = await sizeOf(url);
+    if (!size) continue;
+    const handle = "v" + (seq++).toString(36);
+    files[handle] = { url: url, size: size, token: t };
+    return {
+      source: "plugin",
+      handle: handle,
+      size: size,
+      mime: "video/mp4",
+      label: "xHamster",
+      headers: HDR,
+      expiresInSeconds: expiry(url)
+    };
   }
 
-  let hit = null;
-  for (const u of urls) {
-    hit = await probe(u);
-    if (hit) break;
-  }
-  if (!hit) {
-    urls = decodeAll(await sourcesFor(path));
-    for (const u of urls) {
-      hit = await probe(u);
-      if (hit) break;
+  for (const t of streaming(src).slice(0, 3)) {
+    let master;
+    try {
+      master = t.indexOf("http") === 0 ? t : decipher(t);
+    } catch (e) {
+      continue;
     }
+    const r = await kino.fetch(master, { headers: HDR });
+    if (!r.ok) continue;
+    return { url: master, headers: HDR, mime: HLS, expiresInSeconds: expiry(master) };
   }
-  if (hit) return serve(hit.url, hit.text);
-  return serve(urls[0], "");
+
+  throw kino.error("not_found", "Sin fuentes", { userMessage: "Este video no tiene fuente reproducible." });
 }
 
-async function read(handle, offset, length) {
-  const bytes = store[handle];
-  if (!bytes) throw kino.error("not_found", "Handle desconocido");
-  const end = Math.min(bytes.length, offset + length);
-  return b64(bytes.subarray(offset, end));
+async function read(a, b, c) {
+  const req = a && typeof a === "object" ? a : { handle: a, offset: b, length: c };
+  const f = files[req.handle];
+  if (!f) throw kino.error("not_found", "Handle desconocido");
+  const offset = Number(req.offset) || 0;
+  const length = Number(req.length) || 0;
+  if (!length) return { bytes: "" };
+  const end = Math.min(f.size, offset + length) - 1;
+  if (end < offset) return { bytes: "" };
+
+  let r = await kino.fetch(f.url, {
+    headers: Object.assign({ Range: "bytes=" + offset + "-" + end }, HDR)
+  });
+
+  if (!r.ok) {
+    try {
+      f.url = f.token.indexOf("http") === 0 ? f.token : decipher(f.token);
+      r = await kino.fetch(f.url, {
+        headers: Object.assign({ Range: "bytes=" + offset + "-" + end }, HDR)
+      });
+    } catch (e) {}
+  }
+  if (!r.ok) throw kino.error("unavailable", "CDN " + r.status);
+
+  return { bytes: await asB64(r) };
 }
 
 async function home() {
